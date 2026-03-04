@@ -5469,24 +5469,30 @@ func convertHEICForMatrix(ctx context.Context, data []byte, mimeType, fileName s
 
 // heifConvertToJPEG shells out to heif-convert to convert HEIC data to JPEG.
 func heifConvertToJPEG(data []byte) ([]byte, error) {
-	inFile, err := os.CreateTemp("", "heic-input-*.heic")
+	tmpDir, err := os.MkdirTemp("", "heic-convert-*")
 	if err != nil {
 		return nil, err
 	}
-	defer os.Remove(inFile.Name())
+	defer os.RemoveAll(tmpDir)
 
-	if _, err := inFile.Write(data); err != nil {
-		inFile.Close()
+	inPath := filepath.Join(tmpDir, "input.heic")
+	if err := os.WriteFile(inPath, data, 0600); err != nil {
 		return nil, err
 	}
-	inFile.Close()
 
-	outPath := inFile.Name() + ".jpg"
-	defer os.Remove(outPath)
-
-	cmd := exec.Command(heifConvertPath, "-q", "95", inFile.Name(), outPath)
+	outPath := filepath.Join(tmpDir, "output.jpg")
+	cmd := exec.Command(heifConvertPath, "-q", "95", inPath, outPath)
 	if out, err := cmd.CombinedOutput(); err != nil {
 		return nil, fmt.Errorf("heif-convert: %w: %s", err, out)
+	}
+
+	// heif-convert may write "output-1.jpg" instead of "output.jpg" for
+	// multi-image HEIC files. Glob for any jpg in the output dir.
+	if _, err := os.Stat(outPath); err != nil {
+		matches, _ := filepath.Glob(filepath.Join(tmpDir, "output*.jpg"))
+		if len(matches) > 0 {
+			outPath = matches[0]
+		}
 	}
 
 	return os.ReadFile(outPath)
