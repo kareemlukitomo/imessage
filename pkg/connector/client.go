@@ -5378,10 +5378,9 @@ func convertVideoForMatrix(ctx context.Context, data []byte, mimeType, fileName 
 		return data, mimeType, fileName
 	}
 
-	// Use a detached context with timeout for ffmpeg operations so that
-	// parent context cancellation (e.g. during backfill) doesn't kill transcoding
-	ffCtx, ffCancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer ffCancel()
+	// Use a detached context for ffmpeg operations so that parent context
+	// cancellation (e.g. during backfill) doesn't kill transcoding
+	ffCtx := context.Background()
 
 	if !videoNeedsTranscode(ffCtx, data) {
 		zerolog.Ctx(ctx).Debug().Str("mime", mimeType).Msg("Video already uses H.264, skipping transcode")
@@ -5431,10 +5430,7 @@ func convertHEICForMatrix(ctx context.Context, data []byte, mimeType, fileName s
 		return data, mimeType, fileName
 	}
 
-	ffCtx, ffCancel := context.WithTimeout(context.Background(), 2*time.Minute)
-	defer ffCancel()
-
-	converted, err := ffmpeg.ConvertBytes(ffCtx, data, ".jpg", nil, []string{"-q:v", "2"}, mimeType)
+	converted, err := ffmpeg.ConvertBytes(context.Background(), data, ".jpg", nil, []string{"-q:v", "2"}, mimeType)
 	if err != nil {
 		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to convert HEIC to JPEG, using original")
 		return data, mimeType, fileName
