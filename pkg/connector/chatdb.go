@@ -339,8 +339,8 @@ func convertChatDBAttachment(ctx context.Context, portal *bridgev2.Portal, inten
 		data, mimeType, fileName, durationMs = convertAudioForMatrix(data, mimeType, fileName)
 	}
 
-	// Convert non-MP4 videos (e.g. QuickTime/MOV) to MP4/H.264 for Matrix clients
-	if strings.HasPrefix(mimeType, "video/") && mimeType != "video/mp4" {
+	// Convert videos with non-universal codecs (e.g. HEVC) to MP4/H.264 for Matrix clients
+	if strings.HasPrefix(mimeType, "video/") {
 		data, mimeType, fileName = convertVideoForMatrix(ctx, data, mimeType, fileName)
 	}
 

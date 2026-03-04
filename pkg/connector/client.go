@@ -20,6 +20,7 @@ import (
 	"image"
 	"math"
 	"image/jpeg"
+	"os"
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
@@ -3338,7 +3339,7 @@ func (c *IMClient) downloadAndUploadAttachment(
 	}
 
 	// Convert non-MP4 videos (e.g. QuickTime/MOV) to MP4/H.264 for Matrix clients
-	if strings.HasPrefix(mimeType, "video/") && mimeType != "video/mp4" {
+	if strings.HasPrefix(mimeType, "video/") {
 		data, mimeType, fileName = convertVideoForMatrix(ctx, data, mimeType, fileName)
 	}
 
@@ -5031,7 +5032,7 @@ func convertAttachment(ctx context.Context, portal *bridgev2.Portal, intent brid
 		if att.UtiType == "com.apple.coreaudio-format" || mimeType == "audio/x-caf" {
 			inlineData, mimeType, fileName, durationMs = convertAudioForMatrix(inlineData, mimeType, fileName)
 		}
-		if strings.HasPrefix(mimeType, "video/") && mimeType != "video/mp4" {
+		if strings.HasPrefix(mimeType, "video/") {
 			inlineData, mimeType, fileName = convertVideoForMatrix(ctx, inlineData, mimeType, fileName)
 		}
 	}
@@ -5310,12 +5311,58 @@ func emojiToTapbackType(emoji string) (uint32, *string) {
 	}
 }
 
-// convertVideoForMatrix transcodes non-MP4 videos (typically QuickTime/MOV with
-// HEVC) to MP4/H.264 so they play in all Matrix clients and browsers. If ffmpeg
-// is not installed or the conversion fails, the original data is returned unchanged.
+// videoNeedsTranscode probes a video file to check if it uses a codec that
+// isn't universally playable (e.g. HEVC/H.265). Returns true if transcoding
+// is needed. If probing fails, returns true to be safe.
+func videoNeedsTranscode(ctx context.Context, data []byte) bool {
+	if !ffmpeg.ProbeSupported() {
+		return true
+	}
+
+	tmp, err := os.CreateTemp("", "video-probe-*")
+	if err != nil {
+		return true
+	}
+	defer os.Remove(tmp.Name())
+
+	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return true
+	}
+	tmp.Close()
+
+	result, err := ffmpeg.Probe(ctx, tmp.Name())
+	if err != nil {
+		zerolog.Ctx(ctx).Debug().Err(err).Msg("ffprobe failed, assuming transcode needed")
+		return true
+	}
+
+	for _, stream := range result.Streams {
+		if stream.CodecType == "video" {
+			switch stream.CodecName {
+			case "h264":
+				return false
+			case "hevc", "h265", "vp9", "av1":
+				return true
+			}
+		}
+	}
+	return true
+}
+
+// convertVideoForMatrix transcodes videos with non-universal codecs (HEVC, VP9)
+// to MP4/H.264 so they play in all Matrix clients and browsers. Videos already
+// using H.264 are passed through unchanged regardless of container format.
+// If ffmpeg is not installed or the conversion fails, the original data is
+// returned unchanged.
 func convertVideoForMatrix(ctx context.Context, data []byte, mimeType, fileName string) ([]byte, string, string) {
 	if !ffmpeg.Supported() {
 		zerolog.Ctx(ctx).Debug().Msg("ffmpeg not available, skipping video conversion")
+		return data, mimeType, fileName
+	}
+
+	if !videoNeedsTranscode(ctx, data) {
+		zerolog.Ctx(ctx).Debug().Str("mime", mimeType).Msg("Video already uses H.264, skipping transcode")
 		return data, mimeType, fileName
 	}
 
@@ -5323,6 +5370,7 @@ func convertVideoForMatrix(ctx context.Context, data []byte, mimeType, fileName 
 		"-c:v", "libx264",
 		"-preset", "fast",
 		"-crf", "23",
+		"-pix_fmt", "yuv420p",
 		"-c:a", "aac",
 		"-movflags", "+faststart",
 	}, mimeType)
