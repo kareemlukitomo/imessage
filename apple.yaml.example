@@ -1,0 +1,25 @@
+# Copy this file to your bridge data directory as `apple.yaml`.
+# In Docker, set APPLE_YAML_PATH to this file path.
+#
+# Fields can be top-level (as below) or nested under:
+#   login:
+#   preferences:
+#
+# 2FA is intentionally optional so you can enter it on demand.
+
+# Optional: force login flow ("external-key" or "apple-id")
+flow: external-key
+
+# Login fields
+hardware_key: ""
+apple_id: ""
+password: ""
+two_factor_code: ""  # may be removed due to inability to predict it
+device: ""           # optional; can be "1" (index) or exact device label
+device_passcode: ""  # optional; used for CloudKit keychain join
+handle: ""           # optional; e.g. "mailto:example@example.com"
+
+# Runtime preferences for the login session
+cloudkit_backfill: true
+backfill_source: cloudkit   # "cloudkit" or "chatdb"
+preferred_handle: ""       # optional default outgoing handle
