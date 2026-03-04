@@ -4,6 +4,8 @@
 !.pre-commit-config.yaml
 !example-config.yaml
 !example-registration.yaml
+!apple.yaml.example
+!docker/apple.yaml.example
 
 *.session
 *.json
@@ -17,6 +19,9 @@
 /extract-key-intel
 /start
 /data/
+
+docker/secrets/*
+!docker/secrets/.gitkeep
 
 # Rust build artifacts
 librustpushgo.a

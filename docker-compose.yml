@@ -1,0 +1,32 @@
+services:
+  imessage:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: mautrix-imessage:local
+    pull_policy: never
+    container_name: imessage
+    tty: true
+    stdin_open: true
+    restart: unless-stopped
+    environment:
+      DATA_DIR: ${DATA_DIR:-/var/lib/imessage/data}
+      XDG_DATA_HOME: ${XDG_DATA_HOME:-/var/lib/imessage/xdg-data}
+      XDG_CONFIG_HOME: ${XDG_CONFIG_HOME:-/var/lib/imessage/xdg-config}
+      APPLE_YAML_PATH: ${APPLE_YAML_PATH:-}
+      BBCTL_CONFIG_IMPORT: ${BBCTL_CONFIG_IMPORT:-}
+      BRIDGE_STATE_IMPORT_DIR: ${BRIDGE_STATE_IMPORT_DIR:-}
+      BRIDGE_NAME: ${BRIDGE_NAME:-sh-imessage}
+      BBCTL_REPO: ${BBCTL_REPO:-https://github.com/lrhodin/imessage.git}
+      BBCTL_BRANCH: ${BBCTL_BRANCH:-master}
+    volumes:
+      - imessage_data:/var/lib/imessage/data
+      - imessage_xdg_data:/var/lib/imessage/xdg-data
+      - imessage_xdg_config:/var/lib/imessage/xdg-config
+      - ./docker/secrets:/run/secrets/imessage:ro
+    command: ["run"]
+
+volumes:
+  imessage_data:
+  imessage_xdg_data:
+  imessage_xdg_config:

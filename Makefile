@@ -24,7 +24,7 @@ ifneq ($(COMMIT),$(PREV_COMMIT))
   $(shell echo $(COMMIT) > $(COMMIT_FILE))
 endif
 
-.PHONY: build clean install install-beeper uninstall reset rust bindings check-deps check-deps-linux
+.PHONY: build clean install install-beeper uninstall reset rust bindings check-deps check-deps-linux docker-build docker-init docker-up docker-logs
 
 # ===========================================================================
 # Path validation – spaces in the working directory break CGO linker flags
@@ -200,3 +200,19 @@ ifeq ($(UNAME_S),Darwin)
 endif
 	rm -f $(APP_NAME) $(BBCTL) $(RUST_LIB) extract-key tools/extract-key/extract-key
 	cd pkg/rustpushgo && cargo clean 2>/dev/null || true
+
+# ===========================================================================
+# Docker / Compose (Linux-first)
+# ===========================================================================
+
+docker-build:
+	docker compose build imessage
+
+docker-init:
+	docker compose run --rm imessage init
+
+docker-up:
+	docker compose up -d imessage
+
+docker-logs:
+	docker compose logs -f imessage
