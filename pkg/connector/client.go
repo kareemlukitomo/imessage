@@ -21,6 +21,7 @@ import (
 	"math"
 	"image/jpeg"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"regexp"
 	"runtime/debug"
@@ -5411,9 +5412,12 @@ func convertVideoForMatrix(ctx context.Context, data []byte, mimeType, fileName 
 	return converted, "video/mp4", newName
 }
 
+// heifConvertPath is resolved once at startup. Empty means not available.
+var heifConvertPath, _ = exec.LookPath("heif-convert")
+
 // convertHEICForMatrix converts HEIC/HEIF images to JPEG so they display on
-// non-Apple Matrix clients. If ffmpeg is not available or conversion fails,
-// the original data is returned unchanged.
+// non-Apple Matrix clients. Uses heif-convert (libheif) if available, otherwise
+// falls back to ffmpeg. If neither works, the original data is returned unchanged.
 func convertHEICForMatrix(ctx context.Context, data []byte, mimeType, fileName string) (outData []byte, outMime, outName string) {
 	outData, outMime, outName = data, mimeType, fileName
 	defer func() {
@@ -5423,25 +5427,69 @@ func convertHEICForMatrix(ctx context.Context, data []byte, mimeType, fileName s
 		}
 	}()
 
-	if !ffmpeg.Supported() {
-		return data, mimeType, fileName
-	}
 	if mimeType != "image/heic" && mimeType != "image/heif" {
 		return data, mimeType, fileName
 	}
 
-	converted, err := ffmpeg.ConvertBytes(context.Background(), data, ".jpg", nil, []string{"-q:v", "2"}, mimeType)
-	if err != nil {
-		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to convert HEIC to JPEG, using original")
-		return data, mimeType, fileName
+	log := zerolog.Ctx(ctx)
+
+	// Try heif-convert first (purpose-built, works on most Linux distros)
+	if heifConvertPath != "" {
+		converted, err := heifConvertToJPEG(data)
+		if err == nil {
+			newName := strings.TrimSuffix(fileName, filepath.Ext(fileName)) + ".jpg"
+			log.Debug().
+				Int("original_size", len(data)).
+				Int("converted_size", len(converted)).
+				Str("tool", "heif-convert").
+				Msg("Converted HEIC to JPEG")
+			return converted, "image/jpeg", newName
+		}
+		log.Warn().Err(err).Msg("heif-convert failed, trying ffmpeg")
 	}
 
-	newName := strings.TrimSuffix(fileName, filepath.Ext(fileName)) + ".jpg"
-	zerolog.Ctx(ctx).Debug().
-		Int("original_size", len(data)).
-		Int("converted_size", len(converted)).
-		Msg("Converted HEIC to JPEG")
-	return converted, "image/jpeg", newName
+	// Fall back to ffmpeg (works if compiled with libheif)
+	if ffmpeg.Supported() {
+		converted, err := ffmpeg.ConvertBytes(context.Background(), data, ".jpg", nil, []string{"-q:v", "2"}, mimeType)
+		if err == nil {
+			newName := strings.TrimSuffix(fileName, filepath.Ext(fileName)) + ".jpg"
+			log.Debug().
+				Int("original_size", len(data)).
+				Int("converted_size", len(converted)).
+				Str("tool", "ffmpeg").
+				Msg("Converted HEIC to JPEG")
+			return converted, "image/jpeg", newName
+		}
+		log.Warn().Err(err).Msg("ffmpeg HEIC conversion also failed")
+	}
+
+	log.Warn().Msg("No tool could convert HEIC to JPEG, install libheif-examples (apt install libheif-examples)")
+	return data, mimeType, fileName
+}
+
+// heifConvertToJPEG shells out to heif-convert to convert HEIC data to JPEG.
+func heifConvertToJPEG(data []byte) ([]byte, error) {
+	inFile, err := os.CreateTemp("", "heic-input-*.heic")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(inFile.Name())
+
+	if _, err := inFile.Write(data); err != nil {
+		inFile.Close()
+		return nil, err
+	}
+	inFile.Close()
+
+	outPath := inFile.Name() + ".jpg"
+	defer os.Remove(outPath)
+
+	cmd := exec.Command(heifConvertPath, "-q", "95", inFile.Name(), outPath)
+	if out, err := cmd.CombinedOutput(); err != nil {
+		return nil, fmt.Errorf("heif-convert: %w: %s", err, out)
+	}
+
+	return os.ReadFile(outPath)
 }
 
 func mimeToUTI(mime string) string {
