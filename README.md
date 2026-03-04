@@ -183,6 +183,71 @@ DM the bridge bot and choose the **"Apple ID (External Key)"** login flow:
 
 The bridge registers with Apple's servers and starts receiving iMessages.
 
+## Docker (Linux-first)
+
+The repo now includes a Docker/Compose bootstrap path with persistent volumes
+for bridge state and credentials.
+
+### Quick start
+
+```bash
+# Build image
+make docker-build
+
+# First run (interactive bootstrap/login)
+make docker-init
+
+# Normal runtime
+make docker-up
+make docker-logs
+```
+
+### Bootstrap modes
+
+- `run` (default): bootstrap + start bridge
+- `init`: bootstrap only (for first-time interactive setup)
+- `doctor`: print credential/state diagnostics
+
+Examples:
+
+```bash
+docker compose run --rm imessage init
+docker compose run --rm imessage doctor
+docker compose up -d imessage
+```
+
+### Persistent paths
+
+The compose file mounts named volumes for:
+
+- `DATA_DIR` (default `/var/lib/imessage/data`) — bridge config/database + `state/anisette`
+- `XDG_DATA_HOME` (default `/var/lib/imessage/xdg-data`) — `session.json`, `keystore.plist`, `trustedpeers.plist`
+- `XDG_CONFIG_HOME` (default `/var/lib/imessage/xdg-config`) — `bbctl/config.json`
+
+### Optional imports
+
+Use env vars to import existing credentials/state:
+
+- `BBCTL_CONFIG_IMPORT`: path to `config.json` (or directory containing it)
+- `BRIDGE_STATE_IMPORT_DIR`: directory containing any of:
+  `session.json`, `keystore.plist`, `trustedpeers.plist`, `config.yaml`,
+  `state/anisette/` (or `anisette/`)
+- `APPLE_YAML_PATH`: optional prefill file (`apple.yaml.example` or `docker/apple.yaml.example`)
+
+Precedence:
+
+1. `apple.yaml` embedded credentials/config are applied first.
+2. Explicit import paths (`BBCTL_CONFIG_IMPORT`, `BRIDGE_STATE_IMPORT_DIR`) override credential artifacts.
+
+When interactive bridge login is required, `APPLE_YAML_PATH` is also passed to
+`mautrix-imessage-v2 login` via `MAUTRIX_IMESSAGE_LOGIN_PRESET` so login fields
+(hardware key, Apple ID, password, device selection, handle) can be auto-filled.
+
+### Non-interactive behavior
+
+If login/bootstrap is still required and no TTY is available, the container
+fails fast and prints recovery commands instead of hanging.
+
 ## Login
 
 Follow the prompts: Apple ID → password → 2FA (if needed) → handle selection. If the Mac is signed into iCloud with the same Apple ID, login completes without 2FA.
