@@ -57,16 +57,16 @@ func (c *IMConnector) Start(ctx context.Context) error {
 	// mautrix defaults alone (backfill won't be used).
 	if c.Config.CloudKitBackfill {
 		// The mautrix defaults (max_initial_messages=50, batch_size=100) are too
-		// low — CloudKit chats can have tens of thousands of messages, and many
-		// small backward batch_send requests create fragmented DAG branches that
-		// clients can't paginate through. High max_initial_messages ensures all
-		// messages are delivered in one forward batch during room creation.
+		// low for CloudKit. Use a large but bounded default so first login doesn't
+		// run effectively unbounded catch-up.
+		const defaultCloudKitMaxInitialMessages = 50000
+		const defaultCloudKitQueueBatchSize = 1000
 		cfg := &c.Bridge.Config.Backfill
 		if !cfg.Enabled {
 			cfg.Enabled = true
 		}
 		if cfg.MaxInitialMessages < 100 {
-			cfg.MaxInitialMessages = math.MaxInt32 // uncapped — backfill everything CloudKit downloaded
+			cfg.MaxInitialMessages = defaultCloudKitMaxInitialMessages
 		}
 		// Catchup should match the initial cap — unlimited when uncapped,
 		// capped when the user caps max_initial_messages.
@@ -75,7 +75,7 @@ func (c *IMConnector) Start(ctx context.Context) error {
 			cfg.Queue.Enabled = true
 		}
 		if cfg.Queue.BatchSize <= 100 {
-			cfg.Queue.BatchSize = 10000
+			cfg.Queue.BatchSize = defaultCloudKitQueueBatchSize
 		}
 		if cfg.MaxInitialMessages < math.MaxInt32 {
 			// User explicitly capped initial messages — disable backward
@@ -296,24 +296,24 @@ func (c *IMConnector) LoadUserLogin(ctx context.Context, login *bridgev2.UserLog
 	})
 
 	client := &IMClient{
-		Main:               c,
-		UserLogin:          login,
-		config:             cfg,
-		users:              rustpushgo.NewWrappedIdsUsers(usersStr),
-		identity:           rustpushgo.NewWrappedIdsngmIdentity(identityStr),
-		connection:         rustpushgo.Connect(cfg, rustpushgo.NewWrappedApsState(apsStateStr)),
-		contactsReady:      false,
-		contactsReadyCh:    make(chan struct{}),
-		cloudStore:         newCloudBackfillStore(c.Bridge.DB.Database, login.ID),
+		Main:                  c,
+		UserLogin:             login,
+		config:                cfg,
+		users:                 rustpushgo.NewWrappedIdsUsers(usersStr),
+		identity:              rustpushgo.NewWrappedIdsngmIdentity(identityStr),
+		connection:            rustpushgo.Connect(cfg, rustpushgo.NewWrappedApsState(apsStateStr)),
+		contactsReady:         false,
+		contactsReadyCh:       make(chan struct{}),
+		cloudStore:            newCloudBackfillStore(c.Bridge.DB.Database, login.ID),
 		recentUnsends:         make(map[string]time.Time),
 		recentOutboundUnsends: make(map[string]time.Time),
 		smsPortals:            make(map[string]bool),
-		imGroupNames:        make(map[string]string),
-		imGroupGuids:        make(map[string]string),
-		imGroupParticipants: make(map[string][]string),
-		gidAliases:          make(map[string]string),
-		lastGroupForMember:  make(map[string]networkid.PortalKey),
-		forwardBackfillSem: make(chan struct{}, 3),
+		imGroupNames:          make(map[string]string),
+		imGroupGuids:          make(map[string]string),
+		imGroupParticipants:   make(map[string][]string),
+		gidAliases:            make(map[string]string),
+		lastGroupForMember:    make(map[string]networkid.PortalKey),
+		forwardBackfillSem:    make(chan struct{}, 3),
 	}
 
 	login.Client = client

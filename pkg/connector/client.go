@@ -18,8 +18,8 @@ import (
 	"fmt"
 	"html"
 	"image"
-	"math"
 	"image/jpeg"
+	"math"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -78,17 +78,31 @@ type failedAttachmentEntry struct {
 
 const maxAttachmentRetries = 3
 
-
 // recordAttachmentFailure increments the retry count for a failed attachment.
 // Returns the updated entry so callers can log the retry count.
-func (c *IMClient) recordAttachmentFailure(recordName, errMsg string) *failedAttachmentEntry {
+func (c *IMClient) recordAttachmentFailure(recordName, errMsg string, permanent bool) *failedAttachmentEntry {
 	entry := &failedAttachmentEntry{lastError: errMsg, retries: 1}
 	if prev, loaded := c.failedAttachments.Load(recordName); loaded {
 		old := prev.(*failedAttachmentEntry)
 		entry.retries = old.retries + 1
 	}
+	if permanent && entry.retries < maxAttachmentRetries {
+		// Known-bad CloudKit records (FFI panic paths) should not be retried
+		// repeatedly in this session.
+		entry.retries = maxAttachmentRetries
+	}
 	c.failedAttachments.Store(recordName, entry)
 	return entry
+}
+
+func isPermanentCloudDownloadError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := strings.ToLower(err.Error())
+	return strings.Contains(msg, "ffi panic in clouddownloadattachment") ||
+		strings.Contains(msg, "result::unwrap()") ||
+		strings.Contains(msg, "ford chunks missing")
 }
 
 type IMClient struct {
@@ -434,9 +448,9 @@ func (c *IMClient) sendGhostReadReceipt(
 		"ts": readTime.UnixMilli(),
 	}
 	req := &mautrix.ReqSetReadMarkers{
-		Read:            msg.MXID,
-		FullyRead:       msg.MXID,
-		BeeperReadExtra: extraData,
+		Read:                 msg.MXID,
+		FullyRead:            msg.MXID,
+		BeeperReadExtra:      extraData,
 		BeeperFullyReadExtra: extraData,
 	}
 	err = asIntent.Matrix.SetBeeperInboxState(ctx, portal.MXID, &mautrix.ReqSetBeeperInboxState{
@@ -3301,19 +3315,37 @@ func (c *IMClient) downloadAndUploadAttachment(
 		}}
 	}
 
+	// Hard-stop known failed records for this session to avoid repeated
+	// CloudDownloadAttachment panic/retry storms while catch-up is running.
+	if prev, failed := c.failedAttachments.Load(att.RecordName); failed {
+		fe := prev.(*failedAttachmentEntry)
+		if fe.retries >= maxAttachmentRetries {
+			log.Debug().
+				Str("guid", row.GUID).
+				Str("att_guid", att.GUID).
+				Str("record_name", att.RecordName).
+				Str("last_error", fe.lastError).
+				Int("retries", fe.retries).
+				Msg("Skipping attachment after max failures in this session")
+			return nil
+		}
+	}
+
 	data, err := safeCloudDownloadAttachment(c.client, att.RecordName)
 	if err != nil {
-		fe := c.recordAttachmentFailure(att.RecordName, err.Error())
+		permanent := isPermanentCloudDownloadError(err)
+		fe := c.recordAttachmentFailure(att.RecordName, err.Error(), permanent)
 		log.Warn().Err(err).
 			Str("guid", row.GUID).
 			Str("att_guid", att.GUID).
 			Str("record_name", att.RecordName).
+			Bool("permanent", permanent).
 			Int("attempt", fe.retries).
 			Msg("Failed to download CloudKit attachment, skipping")
 		return nil
 	}
 	if len(data) == 0 {
-		fe := c.recordAttachmentFailure(att.RecordName, "empty data")
+		fe := c.recordAttachmentFailure(att.RecordName, "empty data", false)
 		log.Debug().Str("guid", row.GUID).Str("record_name", att.RecordName).
 			Int("attempt", fe.retries).
 			Msg("CloudKit attachment returned empty data")
@@ -3391,7 +3423,7 @@ func (c *IMClient) downloadAndUploadAttachment(
 
 	url, encFile, uploadErr := intent.UploadMedia(ctx, "", data, fileName, mimeType)
 	if uploadErr != nil {
-		fe := c.recordAttachmentFailure(att.RecordName, uploadErr.Error())
+		fe := c.recordAttachmentFailure(att.RecordName, uploadErr.Error(), false)
 		log.Warn().Err(uploadErr).
 			Str("guid", row.GUID).
 			Str("att_guid", att.GUID).
@@ -3546,7 +3578,6 @@ func (c *IMClient) preUploadCloudAttachments(ctx context.Context) {
 						Str("last_error", fe.lastError).
 						Int("retries", fe.retries).
 						Msg("Pre-upload: abandoning attachment after max retries")
-					c.failedAttachments.Delete(att.RecordName)
 					continue
 				}
 			}
@@ -3662,6 +3693,12 @@ func (c *IMClient) preUploadChunkAttachments(ctx context.Context, rows []cloudMe
 			}
 			if _, ok := c.attachmentContentCache.Load(att.RecordName); ok {
 				continue
+			}
+			if prev, failed := c.failedAttachments.Load(att.RecordName); failed {
+				fe := prev.(*failedAttachmentEntry)
+				if fe.retries >= maxAttachmentRetries {
+					continue
+				}
 			}
 			pending = append(pending, pendingAtt{
 				row: row, idx: i, att: att,
@@ -3908,6 +3945,18 @@ func (c *IMClient) isMyHandle(handle string) bool {
 		}
 	}
 	return false
+}
+
+func (c *IMClient) getUniqueParticipantCount(participants []string) int {
+	seen := make(map[string]struct{}, len(participants))
+	for _, p := range participants {
+		normalized := normalizeIdentifierForPortalID(p)
+		if normalized == "" {
+			continue
+		}
+		seen[normalized] = struct{}{}
+	}
+	return len(seen)
 }
 
 // normalizeIdentifierForPortalID canonicalizes user/chat identifiers so portal
@@ -4814,10 +4863,11 @@ func (c *IMClient) resolveGroupMembers(ctx context.Context, portalID string) []s
 
 // resolveGroupName determines the best display name for a group portal.
 // Priority: 1) in-memory cache (user-set iMessage group name from real-time
-//              protocol cv_name, e.g. when someone explicitly renames a group)
-//           2) CloudKit display_name (user-set group name persisted to iCloud,
-//              the "name" field on CKChatRecord = cv_name from chat.db)
-//           3) contact-resolved member names via buildGroupName
+//
+//	   protocol cv_name, e.g. when someone explicitly renames a group)
+//	2) CloudKit display_name (user-set group name persisted to iCloud,
+//	   the "name" field on CKChatRecord = cv_name from chat.db)
+//	3) contact-resolved member names via buildGroupName
 func (c *IMClient) resolveGroupName(ctx context.Context, portalID string) string {
 	// 1) In-memory cache (populated from real-time iMessage rename messages)
 	c.imGroupNamesMu.RLock()
