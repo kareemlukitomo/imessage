@@ -3343,6 +3343,11 @@ func (c *IMClient) downloadAndUploadAttachment(
 		data, mimeType, fileName = convertVideoForMatrix(ctx, data, mimeType, fileName)
 	}
 
+	// Convert HEIC/HEIF images to JPEG for non-Apple Matrix clients
+	if mimeType == "image/heic" || mimeType == "image/heif" {
+		data, mimeType, fileName = convertHEICForMatrix(ctx, data, mimeType, fileName)
+	}
+
 	// Convert non-JPEG images to JPEG and extract dimensions/thumbnail
 	var imgWidth, imgHeight int
 	var thumbData []byte
@@ -5035,6 +5040,9 @@ func convertAttachment(ctx context.Context, portal *bridgev2.Portal, intent brid
 		if strings.HasPrefix(mimeType, "video/") {
 			inlineData, mimeType, fileName = convertVideoForMatrix(ctx, inlineData, mimeType, fileName)
 		}
+		if mimeType == "image/heic" || mimeType == "image/heif" {
+			inlineData, mimeType, fileName = convertHEICForMatrix(ctx, inlineData, mimeType, fileName)
+		}
 	}
 
 	// Process images: extract dimensions, convert non-JPEG to JPEG, generate thumbnail
@@ -5355,18 +5363,32 @@ func videoNeedsTranscode(ctx context.Context, data []byte) bool {
 // using H.264 are passed through unchanged regardless of container format.
 // If ffmpeg is not installed or the conversion fails, the original data is
 // returned unchanged.
-func convertVideoForMatrix(ctx context.Context, data []byte, mimeType, fileName string) ([]byte, string, string) {
+func convertVideoForMatrix(ctx context.Context, data []byte, mimeType, fileName string) (outData []byte, outMime, outName string) {
+	// Default to returning original data on any failure or panic
+	outData, outMime, outName = data, mimeType, fileName
+	defer func() {
+		if r := recover(); r != nil {
+			zerolog.Ctx(ctx).Error().Interface("panic", r).Msg("Panic in convertVideoForMatrix, returning original")
+			outData, outMime, outName = data, mimeType, fileName
+		}
+	}()
+
 	if !ffmpeg.Supported() {
 		zerolog.Ctx(ctx).Debug().Msg("ffmpeg not available, skipping video conversion")
 		return data, mimeType, fileName
 	}
 
-	if !videoNeedsTranscode(ctx, data) {
+	// Use a detached context with timeout for ffmpeg operations so that
+	// parent context cancellation (e.g. during backfill) doesn't kill transcoding
+	ffCtx, ffCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer ffCancel()
+
+	if !videoNeedsTranscode(ffCtx, data) {
 		zerolog.Ctx(ctx).Debug().Str("mime", mimeType).Msg("Video already uses H.264, skipping transcode")
 		return data, mimeType, fileName
 	}
 
-	converted, err := ffmpeg.ConvertBytes(ctx, data, ".mp4", nil, []string{
+	converted, err := ffmpeg.ConvertBytes(ffCtx, data, ".mp4", nil, []string{
 		"-c:v", "libx264",
 		"-preset", "fast",
 		"-crf", "23",
@@ -5388,6 +5410,42 @@ func convertVideoForMatrix(ctx context.Context, data []byte, mimeType, fileName 
 		Str("original_mime", mimeType).
 		Msg("Transcoded video to MP4/H.264")
 	return converted, "video/mp4", newName
+}
+
+// convertHEICForMatrix converts HEIC/HEIF images to JPEG so they display on
+// non-Apple Matrix clients. If ffmpeg is not available or conversion fails,
+// the original data is returned unchanged.
+func convertHEICForMatrix(ctx context.Context, data []byte, mimeType, fileName string) (outData []byte, outMime, outName string) {
+	outData, outMime, outName = data, mimeType, fileName
+	defer func() {
+		if r := recover(); r != nil {
+			zerolog.Ctx(ctx).Error().Interface("panic", r).Msg("Panic in convertHEICForMatrix, returning original")
+			outData, outMime, outName = data, mimeType, fileName
+		}
+	}()
+
+	if !ffmpeg.Supported() {
+		return data, mimeType, fileName
+	}
+	if mimeType != "image/heic" && mimeType != "image/heif" {
+		return data, mimeType, fileName
+	}
+
+	ffCtx, ffCancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer ffCancel()
+
+	converted, err := ffmpeg.ConvertBytes(ffCtx, data, ".jpg", nil, []string{"-q:v", "2"}, mimeType)
+	if err != nil {
+		zerolog.Ctx(ctx).Warn().Err(err).Msg("Failed to convert HEIC to JPEG, using original")
+		return data, mimeType, fileName
+	}
+
+	newName := strings.TrimSuffix(fileName, filepath.Ext(fileName)) + ".jpg"
+	zerolog.Ctx(ctx).Debug().
+		Int("original_size", len(data)).
+		Int("converted_size", len(converted)).
+		Msg("Converted HEIC to JPEG")
+	return converted, "image/jpeg", newName
 }
 
 func mimeToUTI(mime string) string {
