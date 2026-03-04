@@ -36,6 +36,7 @@ import (
 
 	"github.com/rs/zerolog"
 	"github.com/rs/zerolog/log"
+	"go.mau.fi/util/ffmpeg"
 	"go.mau.fi/util/ptr"
 	"maunium.net/go/mautrix"
 	"maunium.net/go/mautrix/bridgev2"
@@ -3336,6 +3337,11 @@ func (c *IMClient) downloadAndUploadAttachment(
 		data, mimeType, fileName, durationMs = convertAudioForMatrix(data, mimeType, fileName)
 	}
 
+	// Convert non-MP4 videos (e.g. QuickTime/MOV) to MP4/H.264 for Matrix clients
+	if strings.HasPrefix(mimeType, "video/") && mimeType != "video/mp4" {
+		data, mimeType, fileName = convertVideoForMatrix(ctx, data, mimeType, fileName)
+	}
+
 	// Convert non-JPEG images to JPEG and extract dimensions/thumbnail
 	var imgWidth, imgHeight int
 	var thumbData []byte
@@ -5025,6 +5031,9 @@ func convertAttachment(ctx context.Context, portal *bridgev2.Portal, intent brid
 		if att.UtiType == "com.apple.coreaudio-format" || mimeType == "audio/x-caf" {
 			inlineData, mimeType, fileName, durationMs = convertAudioForMatrix(inlineData, mimeType, fileName)
 		}
+		if strings.HasPrefix(mimeType, "video/") && mimeType != "video/mp4" {
+			inlineData, mimeType, fileName = convertVideoForMatrix(ctx, inlineData, mimeType, fileName)
+		}
 	}
 
 	// Process images: extract dimensions, convert non-JPEG to JPEG, generate thumbnail
@@ -5301,6 +5310,38 @@ func emojiToTapbackType(emoji string) (uint32, *string) {
 	}
 }
 
+// convertVideoForMatrix transcodes non-MP4 videos (typically QuickTime/MOV with
+// HEVC) to MP4/H.264 so they play in all Matrix clients and browsers. If ffmpeg
+// is not installed or the conversion fails, the original data is returned unchanged.
+func convertVideoForMatrix(ctx context.Context, data []byte, mimeType, fileName string) ([]byte, string, string) {
+	if !ffmpeg.Supported() {
+		zerolog.Ctx(ctx).Debug().Msg("ffmpeg not available, skipping video conversion")
+		return data, mimeType, fileName
+	}
+
+	converted, err := ffmpeg.ConvertBytes(ctx, data, ".mp4", nil, []string{
+		"-c:v", "libx264",
+		"-preset", "fast",
+		"-crf", "23",
+		"-c:a", "aac",
+		"-movflags", "+faststart",
+	}, mimeType)
+	if err != nil {
+		zerolog.Ctx(ctx).Warn().Err(err).
+			Str("original_mime", mimeType).
+			Msg("Failed to transcode video to MP4, using original")
+		return data, mimeType, fileName
+	}
+
+	newName := strings.TrimSuffix(fileName, filepath.Ext(fileName)) + ".mp4"
+	zerolog.Ctx(ctx).Debug().
+		Int("original_size", len(data)).
+		Int("converted_size", len(converted)).
+		Str("original_mime", mimeType).
+		Msg("Transcoded video to MP4/H.264")
+	return converted, "video/mp4", newName
+}
+
 func mimeToUTI(mime string) string {
 	switch {
 	case mime == "image/jpeg":
@@ -5311,16 +5352,34 @@ func mimeToUTI(mime string) string {
 		return "com.compuserve.gif"
 	case mime == "image/heic":
 		return "public.heic"
+	case mime == "image/heif":
+		return "public.heif"
+	case mime == "image/webp":
+		return "public.webp"
+	case mime == "image/tiff":
+		return "public.tiff"
+	case mime == "image/bmp":
+		return "com.microsoft.bmp"
+	case mime == "image/avif":
+		return "public.avif"
 	case mime == "video/mp4":
 		return "public.mpeg-4"
 	case mime == "video/quicktime":
 		return "com.apple.quicktime-movie"
+	case mime == "video/x-m4v":
+		return "com.apple.m4v-video"
 	case mime == "audio/mpeg", mime == "audio/mp3":
 		return "public.mp3"
 	case mime == "audio/aac", mime == "audio/mp4":
 		return "public.aac-audio"
 	case mime == "audio/x-caf":
 		return "com.apple.coreaudio-format"
+	case mime == "audio/wav", mime == "audio/x-wav":
+		return "com.microsoft.waveform-audio"
+	case mime == "audio/aiff", mime == "audio/x-aiff":
+		return "public.aiff-audio"
+	case mime == "audio/x-m4a":
+		return "com.apple.m4a-audio"
 	case strings.HasPrefix(mime, "image/"):
 		return "public.image"
 	case strings.HasPrefix(mime, "video/"):
@@ -5350,16 +5409,28 @@ func utiToMIME(uti string) string {
 		return "image/heif"
 	case "public.webp":
 		return "image/webp"
+	case "com.microsoft.bmp":
+		return "image/bmp"
+	case "public.avif":
+		return "image/avif"
 	case "public.mpeg-4":
 		return "video/mp4"
 	case "com.apple.quicktime-movie":
 		return "video/quicktime"
+	case "com.apple.m4v-video":
+		return "video/x-m4v"
 	case "public.mp3":
 		return "audio/mpeg"
 	case "public.aac-audio":
 		return "audio/aac"
 	case "com.apple.coreaudio-format":
 		return "audio/x-caf"
+	case "com.microsoft.waveform-audio":
+		return "audio/wav"
+	case "public.aiff-audio":
+		return "audio/aiff"
+	case "com.apple.m4a-audio":
+		return "audio/x-m4a"
 	default:
 		return ""
 	}
