@@ -13,7 +13,7 @@ import (
 	"maunium.net/go/mautrix/event"
 )
 
-const iMessageMaxFileSize = 100 * 1024 * 1024 // 100 MB
+const iMessageMaxFileSize = 2000 * 1024 * 1024 // 2 GB
 
 var caps = &event.RoomFeatures{
 	ID: "fi.mau.imessage.capabilities.2025_03",
