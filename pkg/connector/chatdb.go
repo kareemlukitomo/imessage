@@ -344,11 +344,6 @@ func convertChatDBAttachment(ctx context.Context, portal *bridgev2.Portal, inten
 		data, mimeType, fileName = convertVideoForMatrix(ctx, data, mimeType, fileName)
 	}
 
-	// Convert HEIC/HEIF images to JPEG for non-Apple Matrix clients
-	if mimeType == "image/heic" || mimeType == "image/heif" {
-		data, mimeType, fileName = convertHEICForMatrix(ctx, data, mimeType, fileName)
-	}
-
 	content := &event.MessageEventContent{
 		MsgType: mimeToMsgType(mimeType),
 		Body:    fileName,

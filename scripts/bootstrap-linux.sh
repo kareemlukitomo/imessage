@@ -30,7 +30,6 @@ dpkg -s libssl-dev   >/dev/null 2>&1 || APT_PACKAGES="$APT_PACKAGES libssl-dev"
 dpkg -s libunicorn-dev >/dev/null 2>&1 || APT_PACKAGES="$APT_PACKAGES libunicorn-dev"
 command -v sqlite3 >/dev/null 2>&1 || APT_PACKAGES="$APT_PACKAGES sqlite3"
 command -v ffmpeg  >/dev/null 2>&1 || APT_PACKAGES="$APT_PACKAGES ffmpeg"
-command -v heif-convert >/dev/null 2>&1 || APT_PACKAGES="$APT_PACKAGES libheif-examples"
 
 # Deduplicate
 APT_PACKAGES=$(echo "$APT_PACKAGES" | tr ' ' '\n' | sort -u | tr '\n' ' ')
